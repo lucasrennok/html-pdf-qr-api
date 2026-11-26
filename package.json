@@ -1,16 +1,19 @@
 {
-	"name": "htmltopdf",
-	"version": "1.0.0",
-	"description": "",
-	"main": "index.js",
-	"scripts": {
-		"test": "echo \"Error: no test specified\" && exit 1",
-		"start": "node index"
-	},
-	"author": "",
-	"license": "ISC",
-	"devDependencies": {
-		"fs": "^0.0.1-security",
-		"html-pdf": "^3.0.1"
-	}
+  "name": "html-str-to-pdf-base64",
+  "version": "2.0.0",
+  "description": "Converte uma string de HTML em um PDF e devolve o resultado em base64.",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test"
+  },
+  "keywords": ["html", "pdf", "base64", "puppeteer"],
+  "author": "lucasrennok",
+  "license": "ISC",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "puppeteer": "^24.10.0"
+  }
 }
