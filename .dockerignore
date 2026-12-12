@@ -1,0 +1,12 @@
+node_modules
+dist
+coverage
+.aws-sam
+.data
+.git
+.github
+.husky
+.env
+.env.*
+test
+*.md
