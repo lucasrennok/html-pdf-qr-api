@@ -1,0 +1,2 @@
+# Confere se a mensagem segue o Conventional Commits.
+npx --no -- commitlint --edit "$1"

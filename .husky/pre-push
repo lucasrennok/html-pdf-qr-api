@@ -1,0 +1,2 @@
+# Tipos e testes antes de enviar ao GitHub.
+npm run typecheck && npm test

@@ -1,0 +1,2 @@
+# Lint, formatação e busca de segredos nos arquivos do commit.
+npx lint-staged

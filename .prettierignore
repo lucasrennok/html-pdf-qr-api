@@ -1,0 +1,7 @@
+dist
+coverage
+.aws-sam
+.data
+package-lock.json
+reports
+.stryker-tmp
