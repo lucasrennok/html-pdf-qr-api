@@ -1,0 +1,3 @@
+# gitleaks: regras padrão. Adicione aqui só exceções exatas (nunca pastas inteiras).
+[extend]
+useDefault = true

@@ -1,0 +1,59 @@
+name: Carga e caos
+
+# k6 contra a API em container: carga (uso normal), estresse (achar o limite) e
+# caos (falhas injetadas: as respostas precisam continuar controladas).
+# Desligado até ACTIONS_ENABLED = "true".
+on:
+  workflow_dispatch:
+    inputs:
+      perfil:
+        description: Perfil do teste
+        type: choice
+        options: [carga, estresse, caos]
+        default: carga
+  schedule:
+    - cron: '41 10 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  k6:
+    name: k6 (${{ inputs.perfil || 'carga' }})
+    if: vars.ACTIONS_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PERFIL: ${{ inputs.perfil || 'carga' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Configuração de teste (no perfil caos, 30% das chamadas falham ou atrasam)
+        run: |
+          secret="$(openssl rand -base64 36 | tr -d '/+=')"
+          hash="$(node scripts/hash-secret.mjs "$secret" | sed -n 's/^secretHash: *//p')"
+          {
+            echo "JWT_SIGNING_KEY=$(openssl rand -hex 48)"
+            echo "API_CLIENTS=[{\"id\":\"carga\",\"secretHash\":\"$hash\"}]"
+            if [ "$PERFIL" = "caos" ]; then
+              echo "CHAOS_ENABLED=true"; echo "CHAOS_RATE=0.3"; echo "CHAOS_MODE=mixed"; echo "CHAOS_LATENCY_MS=1500"
+            fi
+          } > .env
+          echo "CLIENT_SECRET=$secret" >> "$GITHUB_ENV"
+      - name: Subir a API
+        run: docker compose up -d --build --wait --wait-timeout 300
+      - name: k6
+        run: |
+          docker run --rm --network host -v "$PWD/perf:/perf:ro" \
+            -e BASE_URL=http://localhost:3000 -e PERFIL -e CLIENT_ID=carga -e CLIENT_SECRET \
+            grafana/k6:1.8.3 run /perf/carga.js
+      - name: Logs em caso de falha
+        if: failure()
+        run: docker compose logs --tail=200
+      - name: Derrubar
+        if: always()
+        run: docker compose down -v

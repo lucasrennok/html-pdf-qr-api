@@ -1,0 +1,40 @@
+name: Testes de mutação
+
+# Stryker: altera o código de propósito e confere se os testes percebem.
+# Nota mínima 70% (quebra abaixo disso). Desligado até ACTIONS_ENABLED = "true".
+on:
+  pull_request:
+    branches: [master]
+    paths: ['src/**', 'test/**', 'stryker.config.json']
+  schedule:
+    - cron: '23 11 * * 3'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stryker:
+    name: Stryker (nota mínima 70%)
+    if: vars.ACTIONS_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Stryker
+        env:
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: npm run test:mutation
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: relatorio-mutacao
+          path: reports/mutation/
+          retention-days: 30

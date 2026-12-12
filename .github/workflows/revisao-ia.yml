@@ -1,0 +1,45 @@
+name: Revisão por IA
+
+# Agente de IA (Claude Code, só leitura) revisa cada PR: segurança (OWASP, segredos,
+# validação, autorização) e lacunas de testes. O resultado vira um comentário na PR.
+# Não aprova nem altera nada: é uma segunda opinião para a revisão humana.
+# Precisa do segredo ANTHROPIC_API_KEY e das variáveis ACTIONS_ENABLED e AI_REVIEW_ENABLED.
+on:
+  pull_request:
+    branches: [master, dev]
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    name: Revisão de segurança e testes (IA)
+    if: vars.ACTIONS_ENABLED == 'true' && vars.AI_REVIEW_ENABLED == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Diferenças da PR
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git diff "$BASE_SHA"...HEAD > /tmp/pr.diff
+      - name: Revisão (ferramentas só de leitura)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          npx -y @anthropic-ai/claude-code@2.1.346 -p "$(cat .github/ai/revisao.md)" \
+            --allowedTools "Read,Grep,Glob" --output-format text > /tmp/revisao.md
+      - name: Comentar na PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh pr comment "$PR" --body-file /tmp/revisao.md

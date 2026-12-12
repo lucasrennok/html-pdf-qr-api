@@ -1,0 +1,87 @@
+name: Deploy na AWS
+
+# CD: push na dev publica no ambiente dev; push na master publica em prod
+# (o ambiente "prod" do GitHub pode exigir aprovação manual).
+# Só roda com ACTIONS_ENABLED = "true" e DEPLOY_ENABLED = "true".
+# Acesso à AWS por OIDC (sem chave guardada no GitHub): variáveis AWS_ROLE_ARN e
+# AWS_REGION em cada ambiente (Settings → Environments → dev / prod).
+on:
+  push:
+    branches: [master, dev]
+  workflow_dispatch:
+    inputs:
+      ambiente:
+        description: Ambiente
+        type: choice
+        options: [dev, prod]
+        default: dev
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    if: vars.ACTIONS_ENABLED == 'true' && vars.DEPLOY_ENABLED == 'true'
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
+
+  deploy:
+    name: Deploy (${{ inputs.ambiente || (github.ref_name == 'master' && 'prod' || 'dev') }})
+    needs: ci
+    if: vars.ACTIONS_ENABLED == 'true' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment:
+      name: ${{ inputs.ambiente || (github.ref_name == 'master' && 'prod' || 'dev') }}
+      url: ${{ steps.out.outputs.url }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      STAGE: ${{ inputs.ambiente || (github.ref_name == 'master' && 'prod' || 'dev') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Build das Lambdas leves (esbuild, um arquivo minificado por função)
+        run: |
+          npm ci
+          npm run build
+      - name: Instalar o AWS SAM
+        run: pipx install aws-sam-cli==1.142.1
+      - name: Build (zips das Lambdas leves e imagem Docker da Lambda do PDF)
+        run: sam build
+      - name: Deploy
+        run: >-
+          sam deploy --config-env "$STAGE" --region "$AWS_REGION"
+          --no-confirm-changeset --no-fail-on-empty-changeset
+      - name: Endereço publicado
+        id: out
+        run: |
+          url="$(aws cloudformation describe-stacks --stack-name "html-pdf-qr-api-$STAGE" \
+            --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      - name: Teste rápido (health)
+        env:
+          API_URL: ${{ steps.out.outputs.url }}
+        run: curl -fsS --retry 5 --retry-delay 5 "$API_URL/health"
+      # Regressão contra o ambiente publicado (em prod, só testes sem efeito colateral).
+      # Cliente de teste nos segredos do ambiente: E2E_CLIENT_ID e E2E_CLIENT_SECRET.
+      - name: Regressão E2E pós-deploy
+        env:
+          E2E_BASE_URL: ${{ steps.out.outputs.url }}
+          E2E_CLIENT_ID: ${{ secrets.E2E_CLIENT_ID }}
+          E2E_CLIENT_SECRET: ${{ secrets.E2E_CLIENT_SECRET }}
+          E2E_READ_ONLY: ${{ env.STAGE == 'prod' }}
+        run: npm run test:e2e

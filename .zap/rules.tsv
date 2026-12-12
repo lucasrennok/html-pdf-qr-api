@@ -1,0 +1,12 @@
+# Regras do ZAP: ID	AÇÃO	(comentário). IGNORE não reporta, WARN só avisa, FAIL quebra o workflow.
+10049	IGNORE	(Conteúdo armazenável em cache: informativo)
+10021	FAIL	(X-Content-Type-Options ausente)
+10035	FAIL	(HSTS ausente)
+90022	FAIL	(Vazamento de erro da aplicação)
+10037	FAIL	(Servidor expõe X-Powered-By)
+40018	FAIL	(Injeção de SQL)
+40012	FAIL	(XSS refletido)
+40014	FAIL	(XSS persistente)
+90020	FAIL	(Injeção de comando no SO)
+6	FAIL	(Path traversal)
+40046	FAIL	(Server Side Request Forgery)
