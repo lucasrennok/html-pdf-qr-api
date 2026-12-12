@@ -1,0 +1,34 @@
+# Configuração do AWS SAM: um ambiente por seção (dev e prod), cada um com o próprio stack.
+#   sam build && sam deploy --config-env dev
+#   sam build && sam deploy --config-env prod
+version = 0.1
+
+[default.global.parameters]
+region = "us-east-1"
+
+[default.build.parameters]
+cached = true
+parallel = true
+
+[default.validate.parameters]
+lint = true
+
+[dev.deploy.parameters]
+stack_name = "html-pdf-qr-api-dev"
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = "Stage=dev LogRetentionDays=7"
+resolve_s3 = true
+resolve_image_repos = true
+confirm_changeset = false
+fail_on_empty_changeset = false
+tags = "project=html-pdf-qr-api stage=dev"
+
+[prod.deploy.parameters]
+stack_name = "html-pdf-qr-api-prod"
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = "Stage=prod LogRetentionDays=30"
+resolve_s3 = true
+resolve_image_repos = true
+confirm_changeset = true
+fail_on_empty_changeset = false
+tags = "project=html-pdf-qr-api stage=prod"

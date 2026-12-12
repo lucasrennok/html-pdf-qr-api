@@ -1,0 +1,1111 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  HTML to PDF & QR Code API: API Gateway HTTP + Lambdas leves (zip, ARM) + fila SQS + Lambda do PDF
+  (imagem Docker com Chromium) + S3 + DynamoDB + Secrets Manager. Um stack por ambiente (dev e prod).
+
+Parameters:
+  Stage:
+    Type: String
+    AllowedValues: [dev, prod]
+    Description: Ambiente (dev ou prod).
+  TokenTtlSeconds:
+    Type: Number
+    Default: 900
+    MinValue: 60
+    MaxValue: 3600
+    Description: Validade dos tokens de acesso, em segundos.
+  FileRetentionDays:
+    Type: Number
+    Default: 7
+    MinValue: 1
+    Description: Dias até os PDFs e QR Codes serem apagados do S3 (e os pedidos, do DynamoDB).
+  LogRetentionDays:
+    Type: Number
+    Default: 14
+    AllowedValues: [7, 14, 30, 90]
+  AlarmEmail:
+    Type: String
+    Default: ''
+    Description: E-mail que recebe os alarmes (vazio = sem assinatura por e-mail).
+  PdfMaxConcurrency:
+    Type: Number
+    Default: 10
+    MinValue: 2
+    MaxValue: 1000
+    Description: Máximo de PDFs gerados ao mesmo tempo pela fila (os demais esperam na fila).
+  PdfWorkerTimeout:
+    Type: Number
+    Default: 120
+    MinValue: 30
+    MaxValue: 900
+    Description: >
+      Tempo máximo de cada execução da Lambda do PDF, em segundos (até 15 minutos).
+      Deixe pelo menos 30 s acima de PdfRenderTimeoutSeconds (para salvar no S3).
+  PdfRenderTimeoutSeconds:
+    Type: Number
+    Default: 90
+    MinValue: 5
+    MaxValue: 840
+    Description: Tempo máximo para o Chrome gerar um PDF, em segundos.
+  PdfMaxMegabytes:
+    Type: Number
+    Default: 50
+    MinValue: 1
+    MaxValue: 500
+    Description: Tamanho máximo de cada PDF gerado, em MB (acima disso o pedido falha com PDF_TOO_LARGE).
+  PdfWorkerMemory:
+    Type: Number
+    Default: 2048
+    MinValue: 1024
+    MaxValue: 10240
+    Description: Memória da Lambda do PDF, em MB (aumente junto com PdfMaxMegabytes para PDFs muito grandes).
+  DrRegion:
+    Type: String
+    Default: us-west-2
+    Description: Região de contingência (réplica do segredo e cópia dos backups em prod).
+  ChaosEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Injeção de falhas para engenharia do caos (ignorada em prod).
+  ChaosRate:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    MaxValue: 1
+    Description: Fração das chamadas que recebem falha ou atraso quando o caos está ligado.
+
+Conditions:
+  IsProd: !Equals [!Ref Stage, prod]
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, '']]
+  ChaosOn: !And [!Not [!Condition IsProd], !Equals [!Ref ChaosEnabled, 'true']]
+
+Globals:
+  Function:
+    Tracing: Active
+    # Cada deploy publica uma versão nova e move o alias "live" para ela.
+    AutoPublishAlias: live
+    # Em prod: canário (10% do tráfego por 5 minutos) com volta automática se um alarme disparar.
+    DeploymentPreference:
+      Type: !If [IsProd, Canary10Percent5Minutes, AllAtOnce]
+      Alarms:
+        - !Ref ApiErrorsAlarm
+        - !Ref LambdaErrorsAlarm
+    Environment:
+      Variables:
+        STAGE: !Ref Stage
+        LOG_LEVEL: !If [IsProd, info, debug]
+        NODE_OPTIONS: --enable-source-maps
+        AUTH_SECRET_ARN: !Ref AuthSecret
+        TOKEN_TTL_SECONDS: !Ref TokenTtlSeconds
+        JWT_ISSUER: !Sub html-pdf-qr-api-${Stage}
+        JWT_AUDIENCE: !Sub html-pdf-qr-api-${Stage}
+        STORAGE: s3
+        FILES_BUCKET: !Ref FilesBucket
+        JOBS_TABLE: !Ref JobsTable
+        PDF_QUEUE_URL: !Ref PdfQueue
+        JOB_TTL_DAYS: !Ref FileRetentionDays
+        CHAOS_ENABLED: !If [ChaosOn, 'true', 'false']
+        CHAOS_RATE: !Ref ChaosRate
+
+Resources:
+  # Chave de assinatura dos tokens (gerada pela AWS) e lista de clientes (só hashes).
+  # Depois do deploy, adicione clientes com: npm run hash-secret (veja o README).
+  AuthSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub html-pdf-qr-api/${Stage}/auth
+      Description: Chave de assinatura dos tokens e clientes da API (hash scrypt das senhas).
+      GenerateSecretString:
+        SecretStringTemplate: '{"clients": []}'
+        GenerateStringKey: signingKey
+        PasswordLength: 64
+        ExcludePunctuation: true
+      # Em prod, uma cópia do segredo fica na região de contingência.
+      ReplicaRegions: !If
+        - IsProd
+        - - Region: !Ref DrRegion
+        - !Ref AWS::NoValue
+
+  # Bucket privado dos arquivos (PDFs, QR Codes e HTML dos pedidos): sem acesso público,
+  # criptografado, versionado, só HTTPS e com expiração por pasta.
+  FilesBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: !If [IsProd, Retain, Delete]
+    UpdateReplacePolicy: !If [IsProd, Retain, Delete]
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+            BucketKeyEnabled: true
+      # Versionamento: protege contra exclusão ou sobrescrita acidental (e é exigido pelo AWS Backup).
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: apagar-versoes-antigas
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+          - Id: apagar-qrcodes-antigos
+            Status: Enabled
+            Prefix: qrcodes/
+            ExpirationInDays: !Ref FileRetentionDays
+          - Id: apagar-pdfs-antigos
+            Status: Enabled
+            Prefix: pdfs/
+            ExpirationInDays: !Ref FileRetentionDays
+          - Id: apagar-html-dos-pedidos
+            Status: Enabled
+            Prefix: jobs/
+            ExpirationInDays: 1
+          - Id: limpar-uploads-incompletos
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+      Tags:
+        - Key: stage
+          Value: !Ref Stage
+
+  FilesBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FilesBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: SomenteHttps
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt FilesBucket.Arn
+              - !Sub '${FilesBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  # Fila dos pedidos de PDF + fila de mensagens mortas (DLQ) para o que falhar 3 vezes.
+  PdfDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub html-pdf-qr-api-${Stage}-pdf-dlq
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+
+  PdfQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub html-pdf-qr-api-${Stage}-pdf
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 345600
+      # Precisa ser maior que o tempo da Lambda (a AWS recomenda 6x): a mensagem não volta
+      # para a fila no meio do processamento. 15 min cobre o padrão (120 s x 6 = 12 min) e o máximo.
+      VisibilityTimeout: 900
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt PdfDeadLetterQueue.Arn
+        maxReceiveCount: 3
+
+  PdfQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref PdfQueue, !Ref PdfDeadLetterQueue]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: SomenteHttps
+            Effect: Deny
+            Principal: '*'
+            Action: 'sqs:*'
+            Resource: [!GetAtt PdfQueue.Arn, !GetAtt PdfDeadLetterQueue.Arn]
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  # Situação dos pedidos de PDF: sob demanda (escala sozinha), criptografada,
+  # com restauração a qualquer ponto dos últimos 35 dias e expiração automática (TTL).
+  JobsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: !If [IsProd, Retain, Delete]
+    UpdateReplacePolicy: !If [IsProd, Retain, Delete]
+    Properties:
+      TableName: !Sub html-pdf-qr-api-${Stage}-jobs
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: jobId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: jobId
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      DeletionProtectionEnabled: !If [IsProd, true, false]
+
+  ApiAccessLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/apigateway/html-pdf-qr-api-${Stage}
+      RetentionInDays: !Ref LogRetentionDays
+
+  # API Gateway HTTP: autorização por Lambda em todas as rotas (exceto health e token)
+  # e limite de requisições por segundo (menor na rota de token, contra força bruta).
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref Stage
+      DisableExecuteApiEndpoint: false
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+      RouteSettings:
+        'POST /auth/token':
+          ThrottlingBurstLimit: 5
+          ThrottlingRateLimit: 2
+        'POST /pdf':
+          ThrottlingBurstLimit: 10
+          ThrottlingRateLimit: 5
+      AccessLogSettings:
+        DestinationArn: !GetAtt ApiAccessLogs.Arn
+        Format: >-
+          {"requestId":"$context.requestId","route":"$context.routeKey","status":"$context.status",
+          "latencyMs":"$context.responseLatency","authError":"$context.authorizer.error",
+          "integrationError":"$context.integrationErrorMessage"}
+      Auth:
+        DefaultAuthorizer: TokenAuthorizer
+        Authorizers:
+          TokenAuthorizer:
+            # Aponta para o alias "live": o authorizer também passa pelo deploy canário.
+            FunctionArn: !Ref AuthorizerFunctionAliaslive
+            AuthorizerPayloadFormatVersion: '2.0'
+            EnableSimpleResponses: true
+            EnableFunctionDefaultPermissions: true
+            Identity:
+              Headers: [Authorization]
+              # Sem cache: a validade e a permissão são conferidas em toda chamada.
+              ReauthorizeEvery: 0
+
+  # ---------------------------------------------------------------------------
+  # Lambdas leves (zip, ARM/Graviton): cada uma só com o código que usa (esbuild).
+  # ---------------------------------------------------------------------------
+  HealthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub html-pdf-qr-api-${Stage}-health
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      Handler: index.main
+      CodeUri: dist/lambdas/health/
+      MemorySize: 256
+      Timeout: 5
+      LoggingConfig:
+        LogFormat: JSON
+        ApplicationLogLevel: !If [IsProd, INFO, DEBUG]
+        SystemLogLevel: WARN
+        LogGroup: !Ref HealthLogs
+      Events:
+        Route:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /health
+            Method: GET
+            Auth:
+              Authorizer: NONE
+
+  DocsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub html-pdf-qr-api-${Stage}-docs
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      Handler: index.page
+      CodeUri: dist/lambdas/docs/
+      MemorySize: 256
+      Timeout: 5
+      LoggingConfig:
+        LogFormat: JSON
+        ApplicationLogLevel: !If [IsProd, INFO, DEBUG]
+        SystemLogLevel: WARN
+        LogGroup: !Ref DocsLogs
+      Events:
+        DocsPage:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /docs
+            Method: GET
+            Auth:
+              Authorizer: NONE
+
+  TokenFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub html-pdf-qr-api-${Stage}-token
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      Handler: index.main
+      CodeUri: dist/lambdas/token/
+      MemorySize: 512
+      Timeout: 10
+      LoggingConfig:
+        LogFormat: JSON
+        ApplicationLogLevel: !If [IsProd, INFO, DEBUG]
+        SystemLogLevel: WARN
+        LogGroup: !Ref TokenLogs
+      Policies:
+        - AWSSecretsManagerGetSecretValuePolicy:
+            SecretArn: !Ref AuthSecret
+      Events:
+        Route:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /auth/token
+            Method: POST
+            Auth:
+              Authorizer: NONE
+
+  AuthorizerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub html-pdf-qr-api-${Stage}-authorizer
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      Handler: index.main
+      CodeUri: dist/lambdas/authorizer/
+      MemorySize: 256
+      Timeout: 5
+      LoggingConfig:
+        LogFormat: JSON
+        ApplicationLogLevel: !If [IsProd, INFO, DEBUG]
+        SystemLogLevel: WARN
+        LogGroup: !Ref AuthorizerLogs
+      Policies:
+        - AWSSecretsManagerGetSecretValuePolicy:
+            SecretArn: !Ref AuthSecret
+
+  PdfSubmitFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub html-pdf-qr-api-${Stage}-pdf-submit
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      Handler: index.main
+      CodeUri: dist/lambdas/pdf-submit/
+      MemorySize: 512
+      Timeout: 10
+      LoggingConfig:
+        LogFormat: JSON
+        ApplicationLogLevel: !If [IsProd, INFO, DEBUG]
+        SystemLogLevel: WARN
+        LogGroup: !Ref PdfSubmitLogs
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub '${FilesBucket.Arn}/jobs/*'
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt JobsTable.Arn
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt PdfQueue.QueueName
+      Events:
+        Route:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /pdf
+            Method: POST
+
+  PdfStatusFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub html-pdf-qr-api-${Stage}-pdf-status
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      Handler: index.main
+      CodeUri: dist/lambdas/pdf-status/
+      MemorySize: 256
+      Timeout: 10
+      LoggingConfig:
+        LogFormat: JSON
+        ApplicationLogLevel: !If [IsProd, INFO, DEBUG]
+        SystemLogLevel: WARN
+        LogGroup: !Ref PdfStatusLogs
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt JobsTable.Arn
+        # O link assinado usa GetObject: só na pasta pdfs/.
+        - Statement:
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub '${FilesBucket.Arn}/pdfs/*'
+      Events:
+        Route:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /pdf/{jobId}
+            Method: GET
+
+  QrCodeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub html-pdf-qr-api-${Stage}-qrcode
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      Handler: index.main
+      CodeUri: dist/lambdas/qrcode/
+      MemorySize: 512
+      Timeout: 10
+      LoggingConfig:
+        LogFormat: JSON
+        ApplicationLogLevel: !If [IsProd, INFO, DEBUG]
+        SystemLogLevel: WARN
+        LogGroup: !Ref QrCodeLogs
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [s3:PutObject, s3:GetObject]
+              Resource: !Sub '${FilesBucket.Arn}/qrcodes/*'
+      Events:
+        Route:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /qrcode
+            Method: POST
+
+  # O mapa OpenAPI sai da mesma Lambda da página de documentação (outro handler).
+  DocsOpenApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub html-pdf-qr-api-${Stage}-openapi
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      Handler: index.openapi
+      CodeUri: dist/lambdas/docs/
+      MemorySize: 256
+      Timeout: 5
+      LoggingConfig:
+        LogFormat: JSON
+        ApplicationLogLevel: !If [IsProd, INFO, DEBUG]
+        SystemLogLevel: WARN
+        LogGroup: !Ref DocsOpenApiLogs
+      Events:
+        OpenApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /openapi.json
+            Method: GET
+            Auth:
+              Authorizer: NONE
+
+  # Lambda da fila: a única com o Chromium (imagem Docker). Sem o limite de 30 s da API:
+  # cada pedido tem até PdfWorkerTimeout segundos e o PDF vai direto para o S3.
+  PdfWorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub html-pdf-qr-api-${Stage}-pdf-worker
+      PackageType: Image
+      Architectures: [x86_64]
+      ImageConfig:
+        Command: [index.main]
+      MemorySize: !Ref PdfWorkerMemory
+      Timeout: !Ref PdfWorkerTimeout
+      Environment:
+        Variables:
+          PDF_RENDER_TIMEOUT_SECONDS: !Ref PdfRenderTimeoutSeconds
+          MAX_PDF_MB: !Ref PdfMaxMegabytes
+      EphemeralStorage:
+        Size: 1024
+      LoggingConfig:
+        LogFormat: JSON
+        ApplicationLogLevel: !If [IsProd, INFO, DEBUG]
+        SystemLogLevel: WARN
+        LogGroup: !Ref PdfWorkerLogs
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [s3:GetObject, s3:DeleteObject]
+              Resource: !Sub '${FilesBucket.Arn}/jobs/*'
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub '${FilesBucket.Arn}/pdfs/*'
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt JobsTable.Arn
+      Events:
+        Queue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt PdfQueue.Arn
+            BatchSize: 1
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            # Quantos PDFs são gerados ao mesmo tempo (protege a conta e o custo).
+            ScalingConfig:
+              MaximumConcurrency: !Ref PdfMaxConcurrency
+    Metadata:
+      Dockerfile: Dockerfile
+      DockerContext: .
+      DockerTag: node22
+
+  # Logs com prazo de retenção (sem isso ficam para sempre e custam).
+  HealthLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/html-pdf-qr-api-${Stage}-health
+      RetentionInDays: !Ref LogRetentionDays
+  DocsLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/html-pdf-qr-api-${Stage}-docs
+      RetentionInDays: !Ref LogRetentionDays
+  TokenLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/html-pdf-qr-api-${Stage}-token
+      RetentionInDays: !Ref LogRetentionDays
+  AuthorizerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/html-pdf-qr-api-${Stage}-authorizer
+      RetentionInDays: !Ref LogRetentionDays
+  PdfSubmitLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/html-pdf-qr-api-${Stage}-pdf-submit
+      RetentionInDays: !Ref LogRetentionDays
+  PdfStatusLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/html-pdf-qr-api-${Stage}-pdf-status
+      RetentionInDays: !Ref LogRetentionDays
+  QrCodeLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/html-pdf-qr-api-${Stage}-qrcode
+      RetentionInDays: !Ref LogRetentionDays
+  DocsOpenApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/html-pdf-qr-api-${Stage}-openapi
+      RetentionInDays: !Ref LogRetentionDays
+  PdfWorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/html-pdf-qr-api-${Stage}-pdf-worker
+      RetentionInDays: !Ref LogRetentionDays
+
+  # ---------------------------------------------------------------------------
+  # Observabilidade: alarmes (também usados para desfazer o deploy canário) e painel
+  # ---------------------------------------------------------------------------
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub html-pdf-qr-api-${Stage}-alarmes
+      KmsMasterKeyId: alias/aws/sns
+
+  AlarmEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlarmEmail
+    Properties:
+      TopicArn: !Ref AlarmTopic
+      Protocol: email
+      Endpoint: !Ref AlarmEmail
+
+  ApiErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub html-pdf-qr-api-${Stage}-api-5xx
+      AlarmDescription: Erros 5xx na API acima de 5% (2 minutos seguidos).
+      Metrics:
+        - Id: erros
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/ApiGateway
+              MetricName: 5xx
+              Dimensions:
+                - Name: ApiId
+                  Value: !Ref Api
+            Period: 60
+            Stat: Sum
+        - Id: total
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/ApiGateway
+              MetricName: Count
+              Dimensions:
+                - Name: ApiId
+                  Value: !Ref Api
+            Period: 60
+            Stat: Sum
+        - Id: taxa
+          Expression: IF(total > 20, 100 * erros / total, 0)
+          Label: Porcentagem de 5xx
+          ReturnData: true
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: 5
+      EvaluationPeriods: 2
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  LambdaErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub html-pdf-qr-api-${Stage}-lambda-erros
+      AlarmDescription: Erros nas Lambdas deste stack (3 ou mais por minuto, 2 minutos seguidos).
+      Metrics:
+        - Id: health
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Errors
+              Dimensions:
+                - Name: FunctionName
+                  Value: !Ref HealthFunction
+            Period: 60
+            Stat: Sum
+        - Id: docs
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Errors
+              Dimensions:
+                - Name: FunctionName
+                  Value: !Ref DocsFunction
+            Period: 60
+            Stat: Sum
+        - Id: token
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Errors
+              Dimensions:
+                - Name: FunctionName
+                  Value: !Ref TokenFunction
+            Period: 60
+            Stat: Sum
+        - Id: auth
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Errors
+              Dimensions:
+                - Name: FunctionName
+                  Value: !Ref AuthorizerFunction
+            Period: 60
+            Stat: Sum
+        - Id: submit
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Errors
+              Dimensions:
+                - Name: FunctionName
+                  Value: !Ref PdfSubmitFunction
+            Period: 60
+            Stat: Sum
+        - Id: status
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Errors
+              Dimensions:
+                - Name: FunctionName
+                  Value: !Ref PdfStatusFunction
+            Period: 60
+            Stat: Sum
+        - Id: qr
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Errors
+              Dimensions:
+                - Name: FunctionName
+                  Value: !Ref QrCodeFunction
+            Period: 60
+            Stat: Sum
+        - Id: openapi
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Errors
+              Dimensions:
+                - Name: FunctionName
+                  Value: !Ref DocsOpenApiFunction
+            Period: 60
+            Stat: Sum
+        - Id: worker
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Errors
+              Dimensions:
+                - Name: FunctionName
+                  Value: !Ref PdfWorkerFunction
+            Period: 60
+            Stat: Sum
+        - Id: soma
+          Expression: health + docs + token + auth + submit + status + qr + openapi + worker
+          Label: Erros das Lambdas
+          ReturnData: true
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 3
+      EvaluationPeriods: 2
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  PdfDeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub html-pdf-qr-api-${Stage}-pdf-dlq
+      AlarmDescription: Pedidos de PDF que falharam 3 vezes (veja o plano de contingência para reprocessar).
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt PdfDeadLetterQueue.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  PdfQueueAgeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub html-pdf-qr-api-${Stage}-pdf-fila-atrasada
+      AlarmDescription: Pedidos esperando mais de 5 minutos na fila (aumente PdfMaxConcurrency).
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt PdfQueue.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 300
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  ApiLatencyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub html-pdf-qr-api-${Stage}-latencia
+      AlarmDescription: Latência p95 da API acima de 8 segundos.
+      Namespace: AWS/ApiGateway
+      MetricName: Latency
+      Dimensions:
+        - Name: ApiId
+          Value: !Ref Api
+      ExtendedStatistic: p95
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 8000
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  # ---------- Uptime: canário do CloudWatch Synthetics (só em prod) ----------
+  # A cada 5 minutos chama o GET /health de fora da aplicação, como um usuário faria.
+  # Mostra se a API está no ar mesmo quando ninguém está usando, e mede o tempo de resposta.
+  CanaryArtifactsBucket:
+    Type: AWS::S3::Bucket
+    Condition: IsProd
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+            BucketKeyEnabled: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: apagar-resultados-antigos
+            Status: Enabled
+            ExpirationInDays: 30
+      Tags:
+        - Key: stage
+          Value: !Ref Stage
+
+  CanaryArtifactsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: IsProd
+    Properties:
+      Bucket: !Ref CanaryArtifactsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: SomenteHttps
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt CanaryArtifactsBucket.Arn
+              - !Sub '${CanaryArtifactsBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  # Permissões mínimas do canário: gravar resultados, logs e métricas.
+  CanaryRole:
+    Type: AWS::IAM::Role
+    Condition: IsProd
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: canario-uptime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${CanaryArtifactsBucket.Arn}/*'
+              - Effect: Allow
+                Action: s3:GetBucketLocation
+                Resource: !GetAtt CanaryArtifactsBucket.Arn
+              - Effect: Allow
+                Action: s3:ListAllMyBuckets
+                Resource: '*'
+              - Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/cwsyn-*'
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: CloudWatchSynthetics
+              - Effect: Allow
+                Action: [xray:PutTraceSegments]
+                Resource: '*'
+
+  UptimeCanary:
+    Type: AWS::Synthetics::Canary
+    Condition: IsProd
+    Properties:
+      Name: !Sub hpq-${Stage}-uptime
+      RuntimeVersion: syn-nodejs-puppeteer-19.0
+      ExecutionRoleArn: !GetAtt CanaryRole.Arn
+      ArtifactS3Location: !Sub s3://${CanaryArtifactsBucket}/uptime
+      ArtifactConfig:
+        S3Encryption:
+          EncryptionMode: SSE_S3
+      Schedule:
+        Expression: rate(5 minutes)
+      StartCanaryAfterCreation: true
+      SuccessRetentionPeriod: 7
+      FailureRetentionPeriod: 30
+      ProvisionedResourceCleanup: AUTOMATIC
+      RunConfig:
+        TimeoutInSeconds: 60
+        ActiveTracing: true
+        EnvironmentVariables:
+          HEALTH_URL: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/${Stage}/health
+      Code:
+        Handler: index.handler
+        # Confere status 200 e corpo {"status":"ok"}; sem guardar o corpo nos relatórios.
+        Script: |
+          const synthetics = require('@aws/synthetics-puppeteer');
+
+          const checkHealth = async (res) => {
+            if (res.statusCode !== 200) throw new Error(`Status ${res.statusCode} no /health`);
+            const chunks = [];
+            for await (const chunk of res) chunks.push(chunk);
+            const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            if (body.status !== 'ok') throw new Error('Resposta inesperada do /health');
+          };
+
+          exports.handler = async () => {
+            synthetics.getConfiguration().setConfig({
+              includeRequestHeaders: false,
+              includeResponseHeaders: false,
+              includeRequestBody: false,
+              includeResponseBody: false,
+              restrictedHeaders: ['authorization'],
+            });
+            const url = new URL(process.env.HEALTH_URL);
+            await synthetics.executeHttpStep(
+              'GET /health',
+              { hostname: url.hostname, path: url.pathname, method: 'GET', port: 443, protocol: 'https:', headers: { 'User-Agent': synthetics.getCanaryUserAgentString() } },
+              checkHealth,
+            );
+          };
+      Tags:
+        - Key: stage
+          Value: !Ref Stage
+
+  # Dispara se o /health falhar em 2 verificações seguidas (10 minutos) ou se o canário parar de rodar.
+  UptimeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: IsProd
+    Properties:
+      AlarmName: !Sub html-pdf-qr-api-${Stage}-uptime
+      AlarmDescription: A API não respondeu ao /health em 2 verificações seguidas do canário de uptime.
+      Namespace: CloudWatchSynthetics
+      MetricName: SuccessPercent
+      Dimensions:
+        - Name: CanaryName
+          Value: !Ref UptimeCanary
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 100
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub html-pdf-qr-api-${Stage}
+      DashboardBody: !Sub |
+        {"widgets":[
+          {"type":"metric","x":0,"y":0,"width":12,"height":6,"properties":{"title":"Requisições e erros da API","region":"${AWS::Region}","stat":"Sum","period":60,
+            "metrics":[["AWS/ApiGateway","Count","ApiId","${Api}"],[".","4xx",".","."],[".","5xx",".","."]]}},
+          {"type":"metric","x":12,"y":0,"width":12,"height":6,"properties":{"title":"Latência da API (p50, p95, p99)","region":"${AWS::Region}","period":60,
+            "metrics":[["AWS/ApiGateway","Latency","ApiId","${Api}",{"stat":"p50"}],["...",{"stat":"p95"}],["...",{"stat":"p99"}]]}},
+          {"type":"metric","x":0,"y":6,"width":12,"height":6,"properties":{"title":"PDF: duração e concorrência","region":"${AWS::Region}","period":60,
+            "metrics":[["AWS/Lambda","Duration","FunctionName","${PdfWorkerFunction}",{"stat":"p95"}],[".","ConcurrentExecutions",".",".",{"stat":"Maximum","yAxis":"right"}]]}},
+          {"type":"metric","x":12,"y":6,"width":12,"height":6,"properties":{"title":"Fila do PDF","region":"${AWS::Region}","stat":"Maximum","period":60,
+            "metrics":[["AWS/SQS","ApproximateNumberOfMessagesVisible","QueueName","${PdfQueue.QueueName}"],[".","ApproximateAgeOfOldestMessage",".",".",{"yAxis":"right"}],[".","ApproximateNumberOfMessagesVisible",".","${PdfDeadLetterQueue.QueueName}",{"label":"DLQ"}]]}},
+          {"type":"metric","x":0,"y":12,"width":24,"height":6,"properties":{"title":"Erros por função","region":"${AWS::Region}","stat":"Sum","period":60,
+            "metrics":[["AWS/Lambda","Errors","FunctionName","${TokenFunction}"],["...","${AuthorizerFunction}"],["...","${PdfSubmitFunction}"],["...","${PdfStatusFunction}"],["...","${PdfWorkerFunction}"],["...","${QrCodeFunction}"]]}}
+        ]}
+
+  # ---------------------------------------------------------------------------
+  # Backups automáticos (prod): AWS Backup do bucket todo dia, com cópia na região de contingência
+  # ---------------------------------------------------------------------------
+  BackupVault:
+    Type: AWS::Backup::BackupVault
+    Condition: IsProd
+    Properties:
+      BackupVaultName: !Sub html-pdf-qr-api-${Stage}
+
+  BackupPlan:
+    Type: AWS::Backup::BackupPlan
+    Condition: IsProd
+    Properties:
+      BackupPlan:
+        BackupPlanName: !Sub html-pdf-qr-api-${Stage}-diario
+        BackupPlanRule:
+          - RuleName: diario-35-dias
+            TargetBackupVault: !Ref BackupVault
+            ScheduleExpression: cron(0 6 * * ? *)
+            StartWindowMinutes: 60
+            CompletionWindowMinutes: 180
+            Lifecycle:
+              DeleteAfterDays: 35
+            CopyActions:
+              - DestinationBackupVaultArn: !Sub arn:${AWS::Partition}:backup:${DrRegion}:${AWS::AccountId}:backup-vault:Default
+                Lifecycle:
+                  DeleteAfterDays: 35
+
+  BackupRole:
+    Type: AWS::IAM::Role
+    Condition: IsProd
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: backup.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForRestores
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AWSBackupServiceRolePolicyForS3Backup
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AWSBackupServiceRolePolicyForS3Restore
+
+  BackupSelection:
+    Type: AWS::Backup::BackupSelection
+    Condition: IsProd
+    Properties:
+      BackupPlanId: !Ref BackupPlan
+      BackupSelection:
+        SelectionName: arquivos-e-pedidos
+        IamRoleArn: !GetAtt BackupRole.Arn
+        Resources:
+          - !GetAtt FilesBucket.Arn
+          - !GetAtt JobsTable.Arn
+
+Outputs:
+  ApiUrl:
+    Description: Endereço da API.
+    Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/${Stage}
+  DocsUrl:
+    Description: Documentação interativa das rotas (Swagger UI).
+    Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/${Stage}/docs
+  FilesBucketName:
+    Description: Bucket dos arquivos.
+    Value: !Ref FilesBucket
+  JobsTableName:
+    Description: Tabela dos pedidos de PDF.
+    Value: !Ref JobsTable
+  PdfDeadLetterQueueUrl:
+    Description: Fila dos pedidos que falharam (para reprocessar).
+    Value: !Ref PdfDeadLetterQueue
+  AuthSecretArn:
+    Description: Segredo com a chave dos tokens e os clientes (adicione os clientes aqui).
+    Value: !Ref AuthSecret
+  DashboardUrl:
+    Description: Painel de monitoramento.
+    Value: !Sub https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home#dashboards/dashboard/html-pdf-qr-api-${Stage}
+  UptimeCanaryName:
+    Condition: IsProd
+    Description: Canário de uptime (CloudWatch > Application Signals > Synthetics Canaries).
+    Value: !Ref UptimeCanary
+  AlarmTopicArn:
+    Description: Tópico SNS dos alarmes.
+    Value: !Ref AlarmTopic
