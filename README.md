@@ -82,7 +82,16 @@ O processamento é idempotente: a mesma mensagem entregue duas vezes não gera d
 | Tamanho máximo do PDF     | 50 MB   | parâmetro `PdfMaxMegabytes`         | `MAX_PDF_MB`                 | 1 a 500 MB   |
 | Tempo da Lambda do PDF    | 120 s   | parâmetro `PdfWorkerTimeout`        | —                            | 30 a 900 s   |
 | Memória da Lambda do PDF  | 2048 MB | parâmetro `PdfWorkerMemory`         | —                            | 1024 a 10240 |
-| Tamanho do HTML enviado   | 1 MB    | variável `MAX_HTML_BYTES` (Globals) | `MAX_HTML_BYTES`             | 1 KB a 5 MB  |
+| Tamanho do HTML enviado   | 1 MB    | parâmetro `MaxHtmlKilobytes`        | `MAX_HTML_KB`                | 1 KB a 5 MB  |
+
+O limite de 5 MB do HTML é o teto real desta arquitetura: o pedido passa pelo API Gateway e entra na Lambda, que
+aceita no máximo 6 MB por chamada (o resto é margem para o JSON e os cabeçalhos). Imagens grandes devem ir comprimidas
+(JPEG/WebP) ou em SVG.
+
+**Fontes:** o Chromium da Lambda só traz a Open Sans, então a imagem do PDF inclui fontes Noto para emoji, chinês,
+japonês, coreano, árabe, hindi, tailandês e símbolos. Elas ficam no servidor: o HTML não precisa embutir fonte nenhuma
+e o Chrome só usa cada uma quando o texto tem esses caracteres. Dá para desligar (imagem ~31 MB menor) ou colocar suas
+próprias fontes: ver [fonts/README.md](fonts/README.md).
 
 Passou do tempo ou do tamanho, o pedido termina como `failed` com o motivo (`RENDER_FAILED` ou `PDF_TOO_LARGE`).
 Mesmo com um valor alto, o Chrome nunca usa mais tempo do que a Lambda ainda tem: são guardados 20 s no fim para salvar
@@ -222,16 +231,16 @@ Detalhes, metas de RTO/RPO e procedimentos: **[plano de contingência](docs/cont
 
 Escolhas conscientes deste projeto (com o motivo e o caminho para mudar, se um dia precisar):
 
-| Limitação                                           | Por quê                                                               | Como contornar                                                                         |
-| --------------------------------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| O HTML não carrega nada de fora nem roda JavaScript | Proteção contra SSRF (o servidor não acessa URLs a pedido do cliente) | Mandar CSS inline e imagens/fontes embutidas em `data:` URI                            |
-| Poucas fontes no Chromium da Lambda                 | Imagem enxuta                                                         | Embutir a fonte no HTML (`@font-face` com `data:`) ou adicionar fontes no `Dockerfile` |
-| HTML de no máximo 5 MB (padrão 1 MB)                | Limites de tamanho do API Gateway e da Lambda na requisição           | Upload direto para o S3 com link assinado (não implementado)                           |
-| O cliente consulta o status até o PDF ficar pronto  | Fluxo assíncrono simples                                              | Aviso por webhook quando terminar (não implementado)                                   |
-| Primeiro PDF depois de um tempo parado é mais lento | Partida a frio da Lambda com o Chromium                               | Concorrência provisionada no worker (tem custo fixo)                                   |
-| 10 PDFs ao mesmo tempo e 5–10 req/s por rota        | Controle de custo e proteção contra abuso                             | Parâmetro `PdfMaxConcurrency` e `RouteSettings`; pedir aumento de cota da conta AWS    |
-| Uma região ativa                                    | Custo                                                                 | Recuperação pelos backups na `DrRegion` (ver [contingência](docs/contingencia.md))     |
-| Uptime, backups e réplica do segredo só em prod     | Evitar custo fixo em dev                                              | Condição `IsProd` no `template.yaml`                                                   |
+| Limitação                                           | Por quê                                                               | Como contornar                                                                            |
+| --------------------------------------------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| O HTML não carrega nada de fora nem roda JavaScript | Proteção contra SSRF (o servidor não acessa URLs a pedido do cliente) | Mandar CSS inline e imagens/fontes embutidas em `data:` URI                               |
+| Fontes extras ocupam ~31 MB na imagem               | Emoji e CJK são arquivos grandes                                      | Desligar com `EXTRA_FONTS=false` se não usar esses caracteres ([fonts/](fonts/README.md)) |
+| HTML de no máximo 5 MB (padrão 1 MB, ajustável)     | A Lambda aceita no máximo 6 MB por chamada                            | Upload direto para o S3 com link assinado (não implementado)                              |
+| O cliente consulta o status até o PDF ficar pronto  | Fluxo assíncrono simples                                              | Aviso por webhook quando terminar (não implementado)                                      |
+| Primeiro PDF depois de um tempo parado é mais lento | Partida a frio da Lambda com o Chromium                               | Concorrência provisionada no worker (tem custo fixo)                                      |
+| 10 PDFs ao mesmo tempo e 5–10 req/s por rota        | Controle de custo e proteção contra abuso                             | Parâmetro `PdfMaxConcurrency` e `RouteSettings`; pedir aumento de cota da conta AWS       |
+| Uma região ativa                                    | Custo                                                                 | Recuperação pelos backups na `DrRegion` (ver [contingência](docs/contingencia.md))        |
+| Uptime, backups e réplica do segredo só em prod     | Evitar custo fixo em dev                                              | Condição `IsProd` no `template.yaml`                                                      |
 
 Os limites de tempo e tamanho de cada PDF estão em [Limites do PDF](#limites-do-pdf-configuráveis) e os de cada campo
 em [docs/api.md](docs/api.md).
@@ -322,7 +331,8 @@ src/
 test/             unitários e integração; test/e2e/ regressão contra a API rodando
 perf/             testes de carga, estresse e caos (k6)
 docs/             rotas (gerado), plano de deploy e plano de contingência
-scripts/          build (esbuild), geração da documentação e hash de senhas
+scripts/          build (esbuild), documentação das rotas, fontes extras e hash de senhas
+fonts/            fontes da Lambda do PDF (as extras são baixadas no build da imagem)
 template.yaml     infraestrutura (AWS SAM)
 samconfig.toml    ambientes dev e prod
 Dockerfile        imagem da Lambda do PDF

@@ -59,6 +59,7 @@ Do próprio computador: `npm run build && sam build && sam deploy --config-env d
 | ------------------------- | ------------------------------------- | ---------------------------------------------------------------------------------- |
 | `PdfMaxConcurrency`       | 10                                    | alarme `pdf-fila-atrasada` disparando: aumente (os pedidos a mais esperam na fila) |
 | `PdfWorkerTimeout`        | 120 s                                 | PDFs muito grandes ou complexos: até 900 s (15 minutos)                            |
+| `MaxHtmlKilobytes`        | 1024 (1 MB)                           | tamanho máximo do HTML; máximo 5120 (5 MB), limite da Lambda                       |
 | `PdfRenderTimeoutSeconds` | 90 s                                  | tempo máximo do Chrome por PDF; deixe `PdfWorkerTimeout` 30 s acima                |
 | `PdfMaxMegabytes`         | 50 MB                                 | tamanho máximo de cada PDF (acima disso: `PDF_TOO_LARGE`)                          |
 | `PdfWorkerMemory`         | 2048 MB                               | aumente junto com `PdfMaxMegabytes` para PDFs muito grandes                        |

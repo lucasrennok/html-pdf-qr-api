@@ -17,7 +17,9 @@ Regras para qualquer agente (Claude Code, Copilot, Cursor...) que altere este re
 - Logs só com `log` (`src/lib/log.ts`): nunca `console.log`, nunca HTML, base64, token ou corpo de requisição.
 - Lambdas leves não podem importar `services/pdf.ts` (Chromium): o build falha se isso acontecer.
 - O PDF é assíncrono: nada de gerar PDF dentro da requisição HTTP (limites de 30 s e 6 MB).
-- Limites do PDF vêm da configuração (`PDF_RENDER_TIMEOUT_SECONDS`, `MAX_PDF_MB`); não use números fixos no código.
+- Fontes da Lambda do PDF: pasta `fonts/` (copiada para `/var/task/fonts`); extras baixadas por
+  `scripts/fetch-fonts.mjs` com hash conferido. Nunca baixar fonte sem versão fixa e SHA-256.
+- Limites do PDF vêm da configuração (`PDF_RENDER_TIMEOUT_SECONDS`, `MAX_PDF_MB`, `MAX_HTML_KB`); não use números fixos no código.
 - Nunca registre token, senha, chave, corpo da requisição ou HTML recebido nos logs.
 - Erros de serviços da AWS viram `unavailable()` (503); nunca devolva a mensagem interna ao cliente.
 - O PDF trata o HTML como não confiável: não libere JavaScript nem requisições de rede no `htmlToPdf`.
