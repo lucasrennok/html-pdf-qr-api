@@ -218,6 +218,24 @@ fields @timestamp, jobId, clientId, errorCode | filter event = "pdf_job_failed" 
 
 Detalhes, metas de RTO/RPO e procedimentos: **[plano de contingência](docs/contingencia.md)**.
 
+## Limitações conhecidas
+
+Escolhas conscientes deste projeto (com o motivo e o caminho para mudar, se um dia precisar):
+
+| Limitação                                           | Por quê                                                               | Como contornar                                                                         |
+| --------------------------------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| O HTML não carrega nada de fora nem roda JavaScript | Proteção contra SSRF (o servidor não acessa URLs a pedido do cliente) | Mandar CSS inline e imagens/fontes embutidas em `data:` URI                            |
+| Poucas fontes no Chromium da Lambda                 | Imagem enxuta                                                         | Embutir a fonte no HTML (`@font-face` com `data:`) ou adicionar fontes no `Dockerfile` |
+| HTML de no máximo 5 MB (padrão 1 MB)                | Limites de tamanho do API Gateway e da Lambda na requisição           | Upload direto para o S3 com link assinado (não implementado)                           |
+| O cliente consulta o status até o PDF ficar pronto  | Fluxo assíncrono simples                                              | Aviso por webhook quando terminar (não implementado)                                   |
+| Primeiro PDF depois de um tempo parado é mais lento | Partida a frio da Lambda com o Chromium                               | Concorrência provisionada no worker (tem custo fixo)                                   |
+| 10 PDFs ao mesmo tempo e 5–10 req/s por rota        | Controle de custo e proteção contra abuso                             | Parâmetro `PdfMaxConcurrency` e `RouteSettings`; pedir aumento de cota da conta AWS    |
+| Uma região ativa                                    | Custo                                                                 | Recuperação pelos backups na `DrRegion` (ver [contingência](docs/contingencia.md))     |
+| Uptime, backups e réplica do segredo só em prod     | Evitar custo fixo em dev                                              | Condição `IsProd` no `template.yaml`                                                   |
+
+Os limites de tempo e tamanho de cada PDF estão em [Limites do PDF](#limites-do-pdf-configuráveis) e os de cada campo
+em [docs/api.md](docs/api.md).
+
 ## Agentes de IA
 
 - **Servidor MCP:** agentes (Claude, Cursor, Copilot...) usam a API como ferramentas: `html_to_pdf` (pede, espera a
