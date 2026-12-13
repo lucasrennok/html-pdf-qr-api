@@ -39,7 +39,7 @@ Do próprio computador: `npm run build && sam build && sam deploy --config-env d
 ## Pré-requisitos (uma vez)
 
 1. **IAM / OIDC:** provedor OIDC `token.actions.githubusercontent.com` e um papel por ambiente, com confiança restrita a
-   `repo:lucasrennok/htmlStrToPdfBase64:environment:dev` (e `:prod`). Permissões: CloudFormation, Lambda, API Gateway,
+   `repo:lucasrennok/html-pdf-qr-api:environment:dev` (e `:prod`). Permissões: CloudFormation, Lambda, API Gateway,
    S3, ECR, SQS, DynamoDB, IAM (só para os papéis do stack), Secrets Manager, CloudWatch, SNS, CodeDeploy e AWS Backup.
 2. **GitHub → Environments:** `dev` e `prod` (em `prod`, exigir revisor). Em cada um:
    - variáveis `AWS_ROLE_ARN` e `AWS_REGION`;
