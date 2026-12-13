@@ -10,3 +10,4 @@ coverage/
 *.log
 reports/
 .stryker-tmp/
+fonts/extra/

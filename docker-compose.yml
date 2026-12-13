@@ -2,7 +2,10 @@
 # Uso: cp .env.example .env (preencha) && docker compose up --build
 services:
   api:
-    build: .
+    build:
+      context: .
+      args:
+        EXTRA_FONTS: 'true'
     image: html-pdf-qr-api:local
     # Em vez do runtime da Lambda, roda o servidor local que imita o API Gateway.
     entrypoint: ['node', 'local-server.js']
