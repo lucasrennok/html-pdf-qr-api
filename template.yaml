@@ -42,6 +42,14 @@ Parameters:
     Description: >
       Tempo máximo de cada execução da Lambda do PDF, em segundos (até 15 minutos).
       Deixe pelo menos 30 s acima de PdfRenderTimeoutSeconds (para salvar no S3).
+  MaxHtmlKilobytes:
+    Type: Number
+    Default: 1024
+    MinValue: 1
+    MaxValue: 5120
+    Description: >
+      Tamanho máximo do HTML aceito em POST /pdf, em KB (padrão 1024 = 1 MB). O máximo é 5120 (5 MB),
+      porque a Lambda aceita no máximo 6 MB por chamada.
   PdfRenderTimeoutSeconds:
     Type: Number
     Default: 90
@@ -106,6 +114,7 @@ Globals:
         JOBS_TABLE: !Ref JobsTable
         PDF_QUEUE_URL: !Ref PdfQueue
         JOB_TTL_DAYS: !Ref FileRetentionDays
+        MAX_HTML_KB: !Ref MaxHtmlKilobytes
         CHAOS_ENABLED: !If [ChaosOn, 'true', 'false']
         CHAOS_RATE: !Ref ChaosRate
 
@@ -568,6 +577,9 @@ Resources:
       Dockerfile: Dockerfile
       DockerContext: .
       DockerTag: node22
+      DockerBuildArgs:
+        # Fontes extras no servidor (emoji, CJK, árabe...). 'false' = imagem ~31 MB menor (ver fonts/README.md).
+        EXTRA_FONTS: 'true'
 
   # Logs com prazo de retenção (sem isso ficam para sempre e custam).
   HealthLogs:
