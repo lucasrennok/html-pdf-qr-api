@@ -305,6 +305,10 @@ Os workflows estão **desligados**: só rodam com a variável `ACTIONS_ENABLED=t
 `DEPLOY_ENABLED=true`, e a revisão por IA de `AI_REVIEW_ENABLED=true`). Passo a passo:
 **[plano de deploy](docs/deploy.md)**.
 
+**Proteção das branches:** `master` e `dev` não podem ser apagadas nem receber force push. A regra está em
+[`.github/rulesets/`](.github/rulesets/) e é aplicada em Settings → Rules → Rulesets → New ruleset → Import a ruleset
+(o GitHub não lê essa pasta sozinho; ela documenta e permite recriar a regra).
+
 ## Tecnologias
 
 | Área                       | Tecnologias                                                                                                                                                                                    |
