@@ -2,7 +2,7 @@
 # Base oficial da AWS para Node.js 22, com o runtime da Lambda embutido.
 # Fixada pela versão; o Dependabot propõe as atualizações (.github/dependabot.yml).
 # nosemgrep: dockerfile-source-not-pinned
-FROM public.ecr.aws/lambda/nodejs:22 AS build
+FROM public.ecr.aws/lambda/nodejs:26 AS build
 # Fontes extras (emoji, CJK, árabe, hindi, tailandês, símbolos). false = imagem ~31 MB menor.
 ARG EXTRA_FONTS=true
 WORKDIR /build
@@ -18,7 +18,7 @@ COPY fonts ./fonts
 RUN if [ "$EXTRA_FONTS" = "true" ]; then node scripts/fetch-fonts.mjs; else rm -rf fonts/extra; fi
 
 # nosemgrep: dockerfile-source-not-pinned
-FROM public.ecr.aws/lambda/nodejs:22
+FROM public.ecr.aws/lambda/nodejs:26
 ENV NODE_ENV=production
 COPY --from=build /build/node_modules ${LAMBDA_TASK_ROOT}/node_modules
 COPY --from=build /build/dist/worker/ ${LAMBDA_TASK_ROOT}/
