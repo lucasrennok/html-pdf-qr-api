@@ -35,8 +35,10 @@ const schema = z.object({
   PORT: int(1, 65535, 3000),
   // Caminho de um Chrome/Chromium instalado (local e CI). Na Lambda usa o @sparticuz/chromium.
   CHROMIUM_PATH: z.optional(z.string()),
-  // Tamanho máximo do HTML aceito (o PDF é gerado em segundo plano, sem limite de resposta).
-  MAX_HTML_BYTES: int(1024, 5 * 1024 * 1024, 1024 * 1024),
+  // Tamanho máximo do HTML aceito em POST /pdf, em KB. Padrão 1024 (1 MB); máximo 5120 (5 MB).
+  // 5 MB é o teto seguro porque o pedido inteiro passa pelo API Gateway e entra na Lambda,
+  // que aceita no máximo 6 MB por chamada. Na AWS vem do parâmetro MaxHtmlKilobytes.
+  MAX_HTML_KB: int(1, 5120, 1024),
   // Limites de cada PDF (ajustáveis): tempo máximo para gerar e tamanho máximo do arquivo.
   // Na AWS vêm dos parâmetros PdfRenderTimeoutSeconds e PdfMaxMegabytes do template.yaml.
   PDF_RENDER_TIMEOUT_SECONDS: int(5, 840, 90),

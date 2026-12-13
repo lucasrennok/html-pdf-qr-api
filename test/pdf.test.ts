@@ -96,11 +96,13 @@ describe.skipIf(!hasChrome)('PDF assíncrono', () => {
   it('valida as opções e o tamanho do HTML no pedido', async () => {
     expect(parse(await submit(event({ clientId: 'vitrine', body: { html: '' } }))).status).toBe(400);
     expect(parse(await submit(event({ clientId: 'vitrine', body: { html: 'a', format: 'A0' } }))).status).toBe(400);
-    process.env.MAX_HTML_BYTES = '1024';
+    process.env.MAX_HTML_KB = '1';
     resetConfig();
     const big = parse(await submit(event({ clientId: 'vitrine', body: { html: 'a'.repeat(5000) } })));
-    delete process.env.MAX_HTML_BYTES;
+    const ok = parse(await submit(event({ clientId: 'vitrine', body: { html: 'a'.repeat(900) } })));
+    delete process.env.MAX_HTML_KB;
     resetConfig();
     expect(big.status).toBe(413);
+    expect(ok.status).toBe(202);
   });
 });

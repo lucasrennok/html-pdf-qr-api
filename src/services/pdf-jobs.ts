@@ -20,7 +20,7 @@ export async function submitPdfJob(clientId: string, input: PdfRequest): Promise
   const cfg = config();
   const jobId = randomUUID();
   const now = new Date();
-  // 1. HTML no S3 (pode ter até MAX_HTML_BYTES; a fila leva só o id).
+  // 1. HTML no S3 (pode ter até MAX_HTML_KB; a fila leva só o id).
   await storage().put(inputKey(jobId), Buffer.from(JSON.stringify(input)), 'application/json', clientId);
   // 2. Registro do pedido.
   const job: PdfJob = {
