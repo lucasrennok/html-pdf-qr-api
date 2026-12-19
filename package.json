@@ -27,7 +27,7 @@
     "docs:api": "node scripts/gen-api-docs.mjs && prettier --write docs/api.md"
   },
   "dependencies": {
-    "@sparticuz/chromium": "^158.0.0",
+    "@sparticuz/chromium": "^158.0.1",
     "puppeteer-core": "^26.0.0"
   },
   "devDependencies": {
