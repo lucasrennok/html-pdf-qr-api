@@ -315,7 +315,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub html-pdf-qr-api-${Stage}-health
-      Runtime: nodejs22.x
+      Runtime: nodejs26.x
       Architectures: [arm64]
       Handler: index.main
       CodeUri: dist/lambdas/health/
@@ -340,7 +340,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub html-pdf-qr-api-${Stage}-docs
-      Runtime: nodejs22.x
+      Runtime: nodejs26.x
       Architectures: [arm64]
       Handler: index.page
       CodeUri: dist/lambdas/docs/
@@ -365,7 +365,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub html-pdf-qr-api-${Stage}-token
-      Runtime: nodejs22.x
+      Runtime: nodejs26.x
       Architectures: [arm64]
       Handler: index.main
       CodeUri: dist/lambdas/token/
@@ -393,7 +393,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub html-pdf-qr-api-${Stage}-authorizer
-      Runtime: nodejs22.x
+      Runtime: nodejs26.x
       Architectures: [arm64]
       Handler: index.main
       CodeUri: dist/lambdas/authorizer/
@@ -412,7 +412,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub html-pdf-qr-api-${Stage}-pdf-submit
-      Runtime: nodejs22.x
+      Runtime: nodejs26.x
       Architectures: [arm64]
       Handler: index.main
       CodeUri: dist/lambdas/pdf-submit/
@@ -446,7 +446,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub html-pdf-qr-api-${Stage}-pdf-status
-      Runtime: nodejs22.x
+      Runtime: nodejs26.x
       Architectures: [arm64]
       Handler: index.main
       CodeUri: dist/lambdas/pdf-status/
@@ -479,7 +479,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub html-pdf-qr-api-${Stage}-qrcode
-      Runtime: nodejs22.x
+      Runtime: nodejs26.x
       Architectures: [arm64]
       Handler: index.main
       CodeUri: dist/lambdas/qrcode/
@@ -508,7 +508,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub html-pdf-qr-api-${Stage}-openapi
-      Runtime: nodejs22.x
+      Runtime: nodejs26.x
       Architectures: [arm64]
       Handler: index.openapi
       CodeUri: dist/lambdas/docs/
@@ -576,7 +576,7 @@ Resources:
     Metadata:
       Dockerfile: Dockerfile
       DockerContext: .
-      DockerTag: node22
+      DockerTag: node26
       DockerBuildArgs:
         # Fontes extras no servidor (emoji, CJK, árabe...). 'false' = imagem ~31 MB menor (ver fonts/README.md).
         EXTRA_FONTS: 'true'
