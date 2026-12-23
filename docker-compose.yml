@@ -20,8 +20,9 @@ services:
     ports:
       - '127.0.0.1:3000:3000'
     read_only: true
+    # exec: o Chromium é extraído e executado em /tmp, e o Docker monta tmpfs com noexec por padrão.
     tmpfs:
-      - /tmp:size=512m
+      - /tmp:exec,size=1g
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
