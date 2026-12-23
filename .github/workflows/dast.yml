@@ -75,7 +75,11 @@ jobs:
           retention-days: 14
       - name: Logs em caso de falha
         if: failure()
-        run: docker compose logs --tail=200
+        run: |
+          docker compose logs --tail=200
+          # Mostra os erros da API direto no PR
+          erro="$(docker compose logs --no-log-prefix | grep -A6 -E "level: '(error|warn)'" | tail -21 | tr '\n' ' ' | cut -c1-1500 || true)"
+          if [ -n "$erro" ]; then echo "::error title=Log da API::$erro"; fi
       - name: Derrubar
         if: always()
         run: docker compose down -v
