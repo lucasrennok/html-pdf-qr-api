@@ -27,6 +27,7 @@ jobs:
       - name: Configuração de teste (chave e cliente gerados na hora)
         run: |
           secret="$(openssl rand -base64 36 | tr -d '/+=')"
+          echo "::add-mask::$secret"
           hash="$(node scripts/hash-secret.mjs "$secret" | sed -n 's/^secretHash: *//p')"
           # Aspas simples: sem elas o docker compose troca os "$" do hash por variáveis vazias
           {
@@ -42,6 +43,7 @@ jobs:
           set -o pipefail
           token="$(curl -fsS http://localhost:3000/auth/token -H 'Content-Type: application/json' \
             -d "{\"clientId\":\"dast\",\"clientSecret\":\"$DAST_CLIENT_SECRET\"}" | jq -er .accessToken)"
+          echo "::add-mask::$token"
           echo "DAST_TOKEN=$token" >> "$GITHUB_ENV"
       - name: Regressão E2E (contra o container)
         env:
