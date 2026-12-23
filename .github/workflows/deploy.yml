@@ -59,7 +59,7 @@ jobs:
           npm ci
           npm run build
       - name: Instalar o AWS SAM
-        run: pipx install aws-sam-cli==1.142.1
+        run: pipx install aws-sam-cli==1.176.0
       - name: Build (zips das Lambdas leves e imagem Docker da Lambda do PDF)
         run: sam build
       - name: Deploy

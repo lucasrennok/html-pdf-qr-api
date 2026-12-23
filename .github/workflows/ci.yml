@@ -71,8 +71,8 @@ jobs:
           persist-credentials: false
       - name: Validar o template (cfn-lint e sam validate)
         run: |
-          pipx install cfn-lint==1.38.0
-          pipx install aws-sam-cli==1.142.1
+          pipx install cfn-lint==1.58.0
+          pipx install aws-sam-cli==1.176.0
           cfn-lint template.yaml
           sam validate --lint --region us-east-1
       - uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
