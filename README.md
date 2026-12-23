@@ -294,15 +294,15 @@ npm run check            # lint, formatação, tipos, testes e build
 | Workflow              | Quando                       | O que faz                                                                                                                              |
 | --------------------- | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | **CI**                | push e PR (`dev`, `master`)  | Lint, formatação, tipos, secretlint, testes com cobertura, build, docs atualizadas, cfn-lint, `sam validate`, hadolint, imagem + Trivy |
-| **Segurança**         | push e PR                    | CodeQL, Semgrep, gitleaks, npm audit, OSV-Scanner, Trivy na infraestrutura                                                             |
+| **Segurança**         | push, PR e semanal           | CodeQL, Semgrep, gitleaks, npm audit, OSV-Scanner, Trivy na infraestrutura                                                             |
 | **DAST**              | PR para a `master`           | API em container + regressão E2E, OWASP ZAP autenticado e Schemathesis                                                                 |
 | **Testes de mutação** | PR para a `master` e semanal | Stryker com nota mínima 70%                                                                                                            |
 | **Carga e caos**      | semanal e manual             | k6: carga, estresse ou caos                                                                                                            |
 | **Revisão por IA**    | PR                           | Comentário com riscos de segurança e testes faltando                                                                                   |
 | **Deploy na AWS**     | push na `dev` e na `master`  | CI → build → `sam deploy` (canário em prod, com aprovação) → `/health` → regressão E2E                                                 |
 
-Os workflows estão **desligados**: só rodam com a variável `ACTIONS_ENABLED=true` (o deploy também precisa de
-`DEPLOY_ENABLED=true`, e a revisão por IA de `AI_REVIEW_ENABLED=true`). Passo a passo:
+CI, Segurança e DAST rodam sozinhos. Os outros estão **desligados**: só rodam com a variável `ACTIONS_ENABLED=true`
+(o deploy também precisa de `DEPLOY_ENABLED=true`, e a revisão por IA de `AI_REVIEW_ENABLED=true`). Passo a passo:
 **[plano de deploy](docs/deploy.md)**.
 
 **Proteção das branches:** `master` e `dev` não podem ser apagadas nem receber force push. A regra está em
