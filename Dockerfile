@@ -20,6 +20,12 @@ RUN if [ "$EXTRA_FONTS" = "true" ]; then node scripts/fetch-fonts.mjs; else rm -
 # nosemgrep: dockerfile-source-not-pinned
 FROM public.ecr.aws/lambda/nodejs:26
 ENV NODE_ENV=production
+# Correções de segurança do sistema que ainda não chegaram na imagem base. O npm sai
+# porque a imagem final só executa os bundles (e ele traz dependências próprias).
+# hadolint ignore=DL3039
+RUN dnf upgrade -y --releasever=latest \
+  && dnf clean all \
+  && rm -rf /var/lang/lib/node_modules/npm /var/lang/bin/npm /var/lang/bin/npx
 COPY --from=build /build/node_modules ${LAMBDA_TASK_ROOT}/node_modules
 COPY --from=build /build/dist/worker/ ${LAMBDA_TASK_ROOT}/
 # O Chromium da Lambda procura fontes em /var/task/fonts (= ${LAMBDA_TASK_ROOT}/fonts).
