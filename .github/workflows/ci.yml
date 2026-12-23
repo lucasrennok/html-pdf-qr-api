@@ -1,7 +1,6 @@
 name: CI
 
-# Qualidade e infraestrutura. Todos os jobs ficam desligados até a variável do
-# repositório ACTIONS_ENABLED ser "true" (Settings → Secrets and variables → Actions → Variables).
+# Qualidade e infraestrutura. Roda em push e PR na master e na dev.
 on:
   push:
     branches: [master, dev]
@@ -20,7 +19,6 @@ concurrency:
 jobs:
   quality:
     name: Lint, tipos, testes e build
-    if: vars.ACTIONS_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -62,7 +60,6 @@ jobs:
 
   infra:
     name: Infraestrutura (SAM, Docker)
-    if: vars.ACTIONS_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

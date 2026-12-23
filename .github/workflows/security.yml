@@ -1,11 +1,13 @@
 name: Segurança
 
-# SAST, segredos e dependências. Desligado até ACTIONS_ENABLED = "true".
+# SAST, segredos e dependências. Roda em push e PR na master e na dev, e toda segunda-feira.
 on:
   push:
     branches: [master, dev]
   pull_request:
     branches: [master, dev]
+  schedule:
+    - cron: '7 9 * * 1' # segundas 06:07 (Brasília)
   workflow_dispatch:
 
 permissions:
@@ -14,7 +16,6 @@ permissions:
 jobs:
   codeql:
     name: SAST (CodeQL)
-    if: vars.ACTIONS_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -33,7 +34,6 @@ jobs:
 
   semgrep:
     name: SAST (Semgrep)
-    if: vars.ACTIONS_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -59,7 +59,6 @@ jobs:
 
   secrets:
     name: Credenciais vazadas (gitleaks)
-    if: vars.ACTIONS_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -77,7 +76,6 @@ jobs:
 
   dependencies:
     name: Bibliotecas vulneráveis e infraestrutura (npm audit, OSV, Trivy)
-    if: vars.ACTIONS_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
