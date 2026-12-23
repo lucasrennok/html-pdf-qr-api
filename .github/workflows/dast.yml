@@ -28,9 +28,10 @@ jobs:
         run: |
           secret="$(openssl rand -base64 36 | tr -d '/+=')"
           hash="$(node scripts/hash-secret.mjs "$secret" | sed -n 's/^secretHash: *//p')"
+          # Aspas simples: sem elas o docker compose troca os "$" do hash por variáveis vazias
           {
             echo "JWT_SIGNING_KEY=$(openssl rand -hex 48)"
-            echo "API_CLIENTS=[{\"id\":\"dast\",\"secretHash\":\"$hash\"}]"
+            echo "API_CLIENTS='[{\"id\":\"dast\",\"secretHash\":\"$hash\"}]'"
             echo "PUBLIC_URL=http://localhost:3000"
           } > .env
           echo "DAST_CLIENT_SECRET=$secret" >> "$GITHUB_ENV"
@@ -38,8 +39,9 @@ jobs:
         run: docker compose up -d --build --wait --wait-timeout 300
       - name: Token de acesso
         run: |
+          set -o pipefail
           token="$(curl -fsS http://localhost:3000/auth/token -H 'Content-Type: application/json' \
-            -d "{\"clientId\":\"dast\",\"clientSecret\":\"$DAST_CLIENT_SECRET\"}" | jq -r .accessToken)"
+            -d "{\"clientId\":\"dast\",\"clientSecret\":\"$DAST_CLIENT_SECRET\"}" | jq -er .accessToken)"
           echo "DAST_TOKEN=$token" >> "$GITHUB_ENV"
       - name: Regressão E2E (contra o container)
         env:
