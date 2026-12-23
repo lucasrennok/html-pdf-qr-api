@@ -313,7 +313,7 @@ Os workflows estão **desligados**: só rodam com a variável `ACTIONS_ENABLED=t
 
 | Área                       | Tecnologias                                                                                                                                                                                    |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Código                     | Node.js 22, TypeScript (estrito), zod mini, jose (JWT), Puppeteer + @sparticuz/chromium, qrcode, AWS SDK v3 modular, esbuild                                                                   |
+| Código                     | Node.js 26, TypeScript (estrito), zod mini, jose (JWT), Puppeteer + @sparticuz/chromium, qrcode, AWS SDK v3 modular, esbuild                                                                   |
 | AWS                        | Lambda (zip ARM e imagem Docker), API Gateway HTTP, SQS + DLQ, DynamoDB, S3, Secrets Manager, CloudWatch (logs, painel, alarmes, Synthetics), X-Ray, SNS, CodeDeploy, AWS Backup, IAM com OIDC |
 | Infraestrutura como código | AWS SAM (CloudFormation), Docker, docker compose                                                                                                                                               |
 | Documentação               | OpenAPI 3.1 gerado dos schemas, Swagger UI, `docs/api.md` gerado                                                                                                                               |

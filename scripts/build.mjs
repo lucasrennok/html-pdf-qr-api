@@ -19,7 +19,7 @@ rmSync('dist', { recursive: true, force: true });
 const common = {
   bundle: true,
   platform: 'node',
-  target: 'node22',
+  target: 'node26',
   format: 'cjs',
   sourcemap: true,
   legalComments: 'none',
