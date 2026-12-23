@@ -1,7 +1,6 @@
 name: CI
 
-# Qualidade e infraestrutura. Todos os jobs ficam desligados até a variável do
-# repositório ACTIONS_ENABLED ser "true" (Settings → Secrets and variables → Actions → Variables).
+# Qualidade e infraestrutura. Roda em push e PR na master e na dev.
 on:
   push:
     branches: [master, dev]
@@ -20,7 +19,6 @@ concurrency:
 jobs:
   quality:
     name: Lint, tipos, testes e build
-    if: vars.ACTIONS_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -62,7 +60,6 @@ jobs:
 
   infra:
     name: Infraestrutura (SAM, Docker)
-    if: vars.ACTIONS_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -71,8 +68,8 @@ jobs:
           persist-credentials: false
       - name: Validar o template (cfn-lint e sam validate)
         run: |
-          pipx install cfn-lint==1.38.0
-          pipx install aws-sam-cli==1.142.1
+          pipx install cfn-lint==1.58.0
+          pipx install aws-sam-cli==1.176.0
           cfn-lint template.yaml
           sam validate --lint --region us-east-1
       - uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
@@ -83,6 +80,7 @@ jobs:
       - name: Trivy na imagem (vulnerabilidades altas e críticas)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: v0.77.0
           image-ref: html-pdf-qr-api:ci
           severity: HIGH,CRITICAL
           ignore-unfixed: true

@@ -1,0 +1,6 @@
+# Riscos aceitos. Os recursos já são criptografados com chaves gerenciadas pela AWS;
+# chave própria (KMS CMK) tem custo mensal e não muda quem acessa neste projeto.
+# S3 (arquivos e canário): SSE-S3 (AES256)
+AWS-0132
+# SNS (alarmes): alias/aws/sns
+AWS-0136

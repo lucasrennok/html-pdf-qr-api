@@ -3,7 +3,7 @@ name: DAST
 # Testes de segurança com a API rodando (container igual ao das Lambdas):
 # OWASP ZAP (varredura ativa pelo mapa OpenAPI, autenticado com token) e
 # Schemathesis (contrato: erro 5xx ou resposta fora do mapa quebram).
-# Desligado até ACTIONS_ENABLED = "true".
+# Roda em todo PR para a master.
 on:
   pull_request:
     branches: [master]
@@ -15,7 +15,6 @@ permissions:
 jobs:
   dast:
     name: DAST (ZAP e Schemathesis)
-    if: vars.ACTIONS_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
